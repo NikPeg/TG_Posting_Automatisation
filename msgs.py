@@ -204,7 +204,7 @@ WEEKDAY_NAMES_RU_ACCUSATIVE = {
 }
 
 
-def save_message_to_db(message: types.Message, image_check=None):
+def save_message_to_db(message: types.Message, image_check=None, content_hash=None):
     init_messages_db()
 
     weekday = adminstat.get_weekday_mode(message.from_user.id)
@@ -225,10 +225,10 @@ def save_message_to_db(message: types.Message, image_check=None):
         cursor = conn.execute(
             '''INSERT OR IGNORE INTO messages (
                 message_id, chat_id, username, user_id, posted, is_forwarded_from_channel,
-                views, reactions, media_group, weekday, is_poll, file_unique_id
-            ) VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?)''',
+                views, reactions, media_group, weekday, is_poll, file_unique_id, content_hash
+            ) VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (message.message_id, message.chat.id, username, message.from_user.id,
-             is_forwarded_from_channel, 0, 0, media_group_id, weekday, is_poll, unique_id),
+             is_forwarded_from_channel, 0, 0, media_group_id, weekday, is_poll, unique_id, content_hash),
         )
         if fingerprint is not None and cursor.rowcount:
             image_dedup.store(conn, message, fingerprint)
@@ -247,7 +247,7 @@ def save_message_to_db(message: types.Message, image_check=None):
         'media_group': media_group_id,
         'weekday': weekday,
         'is_poll': is_poll,
-        'content_hash': fingerprint.content_hash if fingerprint is not None else None,
+        'content_hash': fingerprint.content_hash if fingerprint is not None else content_hash,
     }
 
 

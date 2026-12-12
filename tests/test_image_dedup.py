@@ -448,7 +448,47 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         await bot.handle_source_message(text)
         self.download.assert_not_awaited()
         self.assertEqual(len(msgs.load_messages()), 2)
-        self.assertIsNone(msgs.load_messages()[-1]['content_hash'])
+        self.assertTrue(msgs.load_messages()[-1]['content_hash'].startswith('text:v1:'))
+
+    async def test_repeated_text_and_media_are_rejected(self):
+        def text(mid, body, user=3):
+            return message(mid=mid, user=user).model_copy(update={'photo': None, 'text': body})
+
+        def video(mid, uid, user=3):
+            return message(mid=mid, user=user).model_copy(update={
+                'photo': None, 'video': types.Video(file_id=f'v{mid}', file_unique_id=uid,
+                                                    width=1, height=1, duration=1)})
+
+        for msg in (text(1, 'Hello  World'), text(2, 'hello world\n', user=2), text(3, 'other'),
+                    video(4, 'vid'), video(5, 'vid', user=2), video(6, 'vid2')):
+            await bot.handle_source_message(msg)
+        self.assertEqual([m['message_id'] for m in msgs.load_messages()], [1, 3, 4, 6])
+        self.assertIn('Такой пост уже в отложке у @admin3', self.answer.call_args_list[-2].args[0])
+        # Chief admin may repeat by default.
+        await bot.handle_source_message(text(7, 'other', user=1))
+        self.assertEqual(len(msgs.load_messages()), 5)
+
+    async def test_video_first_frame_uses_image_check_and_skips_flat_frames(self):
+        def video(mid, uid, user=3):
+            thumb = types.PhotoSize(file_id=f't{mid}', file_unique_id=f'thumb-{mid}', width=320, height=180)
+            return message(mid=mid, user=user).model_copy(update={
+                'photo': None, 'video': types.Video(file_id=f'v{mid}', file_unique_id=uid, width=1,
+                                                    height=1, duration=1, thumbnail=thumb)})
+
+        # Re-uploaded video: new file IDs, same first frame (re-encoded as JPEG).
+        await bot.handle_source_message(video(1, 'vid-a'))
+        self.download_data = encoded(meme(), 'JPEG', quality=70)
+        await bot.handle_source_message(video(2, 'vid-b', user=2))
+        self.assertIn('Это видео уже в отложке у @admin3', self.answer.call_args.args[0])
+        # A picture equal to the frame is also a repeat.
+        self.assertIsNone(await self.send(message(mid=3, uid='pic', user=2)))
+        # Black first frames must not make different videos collide.
+        self.download_data = encoded(Image.new('RGB', (320, 180)))
+        await bot.handle_source_message(video(4, 'vid-c'))
+        await bot.handle_source_message(video(5, 'vid-d', user=2))
+        self.assertEqual([m['message_id'] for m in msgs.load_messages()], [1, 4, 5])
+        await bot.handle_source_message(video(6, 'vid-c', user=2))
+        self.assertEqual(len(msgs.load_messages()), 3)
 
 
 if __name__ == '__main__':

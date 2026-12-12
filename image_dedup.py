@@ -144,6 +144,17 @@ def prepare(data, settings):
     return Fingerprint(HASH_PREFIX + hashlib.sha256(rgb).hexdigest(), phash, dhash, rgb)
 
 
+def is_flat(data, max_std=8.0):
+    """Near-uniform frame (e.g. black video intro); judged before white padding is added."""
+    # ponytail: fixed std threshold; tune if dark-but-distinct first frames get skipped.
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            gray = np.asarray(source.convert('L').resize((32, 32)), dtype=float)
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ImageCheckError('Не удалось безопасно прочитать картинку') from exc
+    return float(gray.std()) < max_std
+
+
 def _structural(a, b, details=None):
     # 256 blocks; preserve local differences such as changed meme text.
     a = a.reshape(16, 8, 16, 8, -1).transpose(0, 2, 1, 3, 4).reshape(256, 64, -1)
@@ -180,7 +191,7 @@ class ImageHistory:
     def log(self, stage, **fields):
         log_event(stage, **self.context, **fields)
 
-    def find(self, *, unique_id=None, fingerprint=None):
+    def find(self, *, unique_id=None, fingerprint=None, content_hash=None):
         with closing(sqlite3.connect(self.database)) as conn:
             conn.row_factory = sqlite3.Row
             if unique_id:
@@ -192,6 +203,13 @@ class ImageHistory:
                              file_unique_id=unique_id, **match_reference(match))
                     return dict(match)
                 self.log('file_unique_id', outcome='no_match', file_unique_id=unique_id)
+            if content_hash:
+                match = conn.execute('''SELECT * FROM messages WHERE content_hash=?
+                    ORDER BY posted DESC, message_id, chat_id LIMIT 1''', (content_hash,)).fetchone()
+                self.reason = 'text_hash_match' if match is not None else None
+                self.log('text_hash', outcome='match' if match is not None else 'no_match',
+                         content_hash=content_hash, **(match_reference(match) if match is not None else {}))
+                return dict(match) if match is not None else None
             if fingerprint is None:
                 return None
             match = conn.execute('''SELECT * FROM messages WHERE content_hash=?

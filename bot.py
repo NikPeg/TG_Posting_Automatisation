@@ -1,4 +1,5 @@
 import os
+import hashlib
 import random
 import importlib
 import logging
@@ -83,16 +84,56 @@ IMAGE_DOWNLOAD_TRANSIENT_ERRORS = (
 )
 
 
-def duplicate_image_notice(match, actor_id):
+IMAGE_SUBJECT = ('Эта картинка', 'опубликована')
+POST_SUBJECT = ('Такой пост', 'опубликован')
+VIDEO_SUBJECT = ('Это видео', 'опубликовано')
+
+
+def duplicate_image_notice(match, actor_id, subject=IMAGE_SUBJECT):
+    noun, published = subject
     author = '@' + match['username'] if match['username'] else str(match['user_id'])
     if match['posted']:
         channel = str(match['publication_channel_id'] or CHANNEL_CHAT_ID)
         target = channel[4:] if channel.startswith('-100') else channel.lstrip('-')
         location = f"https://t.me/c/{target}/{match['current_message_id']}"
-        return f'Эта картинка уже опубликована в канале. Повтор не добавлен в отложку.\n{location}'
+        return f'{noun} уже {published} в канале. Повтор не добавлен в отложку.\n{location}'
     if match['user_id'] == actor_id:
-        return f"Эта картинка уже есть в твоей отложке — сообщение №{match['message_id']}. Повтор не сохранён."
-    return f"Эта картинка уже в отложке у {author}. Повтор не добавлен."
+        return f"{noun} уже есть в твоей отложке — сообщение №{match['message_id']}. Повтор не сохранён."
+    return f"{noun} уже в отложке у {author}. Повтор не добавлен."
+
+
+def post_key(message):
+    """(file_unique_id, content_hash) for non-image posts; polls stay unchecked."""
+    media = message.video or message.document or message.audio or message.sticker
+    if media is not None:
+        return media.file_unique_id, None
+    if message.text:
+        text = ' '.join(message.text.casefold().split())
+        return None, 'text:v1:' + hashlib.sha256(text.encode()).hexdigest()
+    return None, None
+
+
+async def save_checked_post(message):
+    unique_id, content_hash = post_key(message)
+    if unique_id is None and content_hash is None:
+        return msgs.save_message_to_db(message)
+    # Same lock as images: concurrent identical posts must not both pass the check.
+    async with image_check_lock:
+        history = image_dedup.ImageHistory(msgs.MESSAGES_DB, image_dedup.Settings(), context={
+            'chat_id': message.chat.id, 'message_id': message.message_id, 'user_id': message.from_user.id})
+        match = None
+        try:
+            await asyncio.to_thread(msgs.init_messages_db)
+            if not await asyncio.to_thread(duplicates_allowed, message.from_user.id, get_admin_ids()[0]):
+                match = await asyncio.to_thread(history.find, unique_id=unique_id, content_hash=content_hash)
+        except Exception as exc:
+            # A broken check must not lose the post.
+            history.log('post_check', level=logging.WARNING, outcome='skipped', error_type=type(exc).__name__)
+        if match is not None:
+            history.log('decision', outcome='duplicate', reason=history.reason, **image_dedup.match_reference(match))
+            await message.answer(duplicate_image_notice(match, message.from_user.id, POST_SUBJECT))
+            return None
+        return await asyncio.to_thread(msgs.save_message_to_db, message, (unique_id, None), content_hash)
 
 
 async def download_image(photo, settings, history):
@@ -115,7 +156,9 @@ async def download_image(photo, settings, history):
             await asyncio.sleep(delay)
 
 
-async def save_checked_image(message, photo):
+async def save_checked_image(message, photo, video=None):
+    """photo: image or, for a video, Telegram's first-frame thumbnail checked like an image."""
+    unique_id = (video or photo).file_unique_id
     # Serialize check + save across all admins, including concurrent album updates.
     async with image_check_lock:
         context = {'chat_id': message.chat.id, 'message_id': message.message_id,
@@ -133,7 +176,7 @@ async def save_checked_image(message, photo):
         match = None
         try:
             await asyncio.to_thread(msgs.init_messages_db)
-            match = await asyncio.to_thread(history.find, unique_id=photo.file_unique_id)
+            match = await asyncio.to_thread(history.find, unique_id=unique_id)
         except Exception as exc:
             warn_skipped('file_unique_id', exc)
 
@@ -164,6 +207,11 @@ async def save_checked_image(message, photo):
                     history.settings = settings
                     stage = 'download'
                     data = await download_image(photo, settings, history)
+                    if video is not None:
+                        stage = 'flat_frame'
+                        # Black/blank intros would make unrelated videos look identical.
+                        if await asyncio.to_thread(image_dedup.is_flat, data):
+                            raise image_dedup.ImageCheckError('Первый кадр видео однотонный')
                     stage = 'normalized'
                     fingerprint = await asyncio.to_thread(image_dedup.prepare, data, settings)
                     history.log('normalized', download_bytes=len(data), rgb_bytes=len(fingerprint.rgb),
@@ -180,12 +228,13 @@ async def save_checked_image(message, photo):
 
         if match is not None and allowed is False:
             history.log('decision', outcome='duplicate', reason=history.reason, **image_dedup.match_reference(match))
-            await message.answer(duplicate_image_notice(match, message.from_user.id))
+            await message.answer(duplicate_image_notice(
+                match, message.from_user.id, VIDEO_SUBJECT if video is not None else IMAGE_SUBJECT))
             return None
 
         try:
             saved = await asyncio.to_thread(
-                msgs.save_message_to_db, message, (photo.file_unique_id, fingerprint)
+                msgs.save_message_to_db, message, (unique_id, fingerprint)
             )
         except Exception as exc:
             if fingerprint is None:
@@ -193,7 +242,7 @@ async def save_checked_image(message, photo):
             # A failed fingerprint write rolls back the insert. Retry with the Telegram ID alone.
             warn_skipped('store_fingerprint', exc)
             reused_rgb = False
-            saved = await asyncio.to_thread(msgs.save_message_to_db, message, (photo.file_unique_id, None))
+            saved = await asyncio.to_thread(msgs.save_message_to_db, message, (unique_id, None))
 
         reason = 'duplicates_allowed' if allowed else history.reason
         if check_incomplete:
@@ -368,10 +417,12 @@ async def handle_source_message(message: types.Message):
             photo = message.document
     if photo is not None:
         message_data = await save_checked_image(message, photo)
-        if message_data is None:
-            return
+    elif message.video and message.video.thumbnail:
+        message_data = await save_checked_image(message, message.video.thumbnail, video=message.video)
     else:
-        message_data = msgs.save_message_to_db(message)
+        message_data = await save_checked_post(message)
+    if message_data is None:
+        return
     weekday = message_data.get('weekday')
     weekday_note = ""
     if weekday:
@@ -442,7 +493,7 @@ async def help_command(message: types.Message):
         "/clear <b>&lt;@username&gt;</b> — очистить отложку админа с подтверждением\n"
         "/clearposted — удалить опубликованные сообщения из базы\n"
         "/collectstats — собрать просмотры и реакции\n"
-        "/duplicates <b>&lt;@username&gt;</b> — переключить разрешение повторных картинок для админа\n"
+        "/duplicates <b>&lt;@username&gt;</b> — переключить разрешение повторных постов для админа\n"
         "/addadm <b>&lt;@username&gt;</b> — добавить админа\n"
         "/deladm <b>&lt;@username&gt;</b> — удалить админа\n"
         "/addbot <b>&lt;BOT_TOKEN&gt;</b> <b>&lt;@username&gt;</b> — добавить именного бота для пользователя\n"
