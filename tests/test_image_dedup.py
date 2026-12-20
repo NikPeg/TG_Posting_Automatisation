@@ -468,6 +468,19 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         await bot.handle_source_message(text(7, 'other', user=1))
         self.assertEqual(len(msgs.load_messages()), 5)
 
+    async def test_repeated_polls_are_rejected(self):
+        def poll(mid, question, options, user=3):
+            return message(mid=mid, user=user).model_copy(update={'photo': None, 'poll': types.Poll(
+                id=f'p{mid}', question=question, total_voter_count=0, is_closed=False, is_anonymous=True,
+                type='regular', allows_multiple_answers=False,
+                options=[types.PollOption(text=t, voter_count=0) for t in options])})
+
+        for msg in (poll(1, 'Кто?', ['Я', 'Ты']), poll(2, 'кто? ', ['я', 'ты'], user=2),
+                    poll(3, 'Кто?', ['Я', 'Он']), poll(4, 'Кто?', ['Я', 'Ты'])):
+            await bot.handle_source_message(msg)
+        self.assertEqual([m['message_id'] for m in msgs.load_messages()], [1, 3])
+        self.assertTrue(msgs.load_messages()[0]['content_hash'].startswith('poll:v1:'))
+
     async def test_video_first_frame_uses_image_check_and_skips_flat_frames(self):
         def video(mid, uid, user=3):
             thumb = types.PhotoSize(file_id=f't{mid}', file_unique_id=f'thumb-{mid}', width=320, height=180)

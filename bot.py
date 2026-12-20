@@ -103,13 +103,17 @@ def duplicate_image_notice(match, actor_id, subject=IMAGE_SUBJECT):
 
 
 def post_key(message):
-    """(file_unique_id, content_hash) for non-image posts; polls stay unchecked."""
+    """(file_unique_id, content_hash) for non-image posts."""
     media = message.video or message.document or message.audio or message.sticker
     if media is not None:
         return media.file_unique_id, None
     if message.text:
         text = ' '.join(message.text.casefold().split())
         return None, 'text:v1:' + hashlib.sha256(text.encode()).hexdigest()
+    if message.poll:
+        parts = [message.poll.question, *(o.text for o in message.poll.options)]
+        text = '\n'.join(' '.join(p.casefold().split()) for p in parts)
+        return None, 'poll:v1:' + hashlib.sha256(text.encode()).hexdigest()
     return None, None
 
 
