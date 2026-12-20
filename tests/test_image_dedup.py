@@ -468,6 +468,19 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         await bot.handle_source_message(text(7, 'other', user=1))
         self.assertEqual(len(msgs.load_messages()), 5)
 
+    async def test_album_gets_one_saved_reply(self):
+        def video(mid, group, user=3):
+            return message(mid=mid, user=user).model_copy(update={
+                'photo': None, 'media_group_id': group, 'video': types.Video(
+                    file_id=f'v{mid}', file_unique_id=f'vid-{mid}', width=1, height=1, duration=1)})
+
+        with patch.object(msgs.adminstat, 'get_media_group_mode', return_value=True):
+            for msg in (video(1, 'g1'), video(2, 'g1'), video(3, 'g2')):
+                await bot.handle_source_message(msg)
+        self.assertEqual(len(msgs.load_messages()), 3)
+        saved = [c.args[0] for c in self.answer.call_args_list if 'сохранено' in c.args[0]]
+        self.assertEqual(len(saved), 2)
+
     async def test_repeated_polls_are_rejected(self):
         def poll(mid, question, options, user=3):
             return message(mid=mid, user=user).model_copy(update={'photo': None, 'poll': types.Poll(

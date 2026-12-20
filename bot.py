@@ -411,6 +411,9 @@ async def normalize_bot_mappings():
                 f.write(f"BOT_MAPPINGS = {','.join(parts)}\n")
 
 
+announced_media_groups = set()
+
+
 @dp.message(lambda message: message.photo or message.document or message.video or message.audio or message.sticker or message.poll or (message.text and not message.text.startswith('/')))
 @admin_required
 async def handle_source_message(message: types.Message):
@@ -427,12 +430,20 @@ async def handle_source_message(message: types.Message):
         message_data = await save_checked_post(message)
     if message_data is None:
         return
+    new_message_event.set()
+    group = message_data.get('media_group')
+    if group:
+        # One reply per album: it is posted as one message.
+        if group in announced_media_groups:
+            return
+        if len(announced_media_groups) > 1000:  # ponytail: crude bound, albums arrive within seconds
+            announced_media_groups.clear()
+        announced_media_groups.add(group)
     weekday = message_data.get('weekday')
     weekday_note = ""
     if weekday:
         day_ru = msgs.WEEKDAY_NAMES_RU_ACCUSATIVE.get(weekday, weekday)
         weekday_note = f" на {day_ru}"
-    new_message_event.set()
     await message.answer(f"Сообщение сохранено в базе данных: ID {message_data['message_id']} от {message_data['username']}{weekday_note}")
     logger.info(f"Сообщение сохранено в базе данных: ID {message_data['message_id']} от {message_data['username']}{weekday_note}")
 
