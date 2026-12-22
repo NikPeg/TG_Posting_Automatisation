@@ -38,7 +38,26 @@ class PublicationRetryTests(unittest.IsolatedAsyncioTestCase):
         self.forward.return_value = self.copy.return_value
 
     async def publish(self):
-        return await posting.forward_saved_message(1264, -100123)
+        return await posting.forward_saved_message(1264, -100123, 42)
+
+    async def test_same_message_id_in_other_chat_is_not_published(self):
+        other = dict(self.message, chat_id=7, user_id=7, username="other")
+        posting.msgs.load_messages.return_value = [other, self.message]
+        with patch.object(posting, "get_admin_ids", return_value=[42]), \
+                patch.object(posting.runtime, "set_last_post_time"):
+            self.assertTrue(await posting.post_random())
+        self.assertEqual(self.named.call_args.args[2]["from_chat_id"], 42)
+        self.update.assert_called_once_with(1264, 42, 8988)
+
+    async def test_post_by_ambiguous_id_asks_for_author(self):
+        posting.msgs.load_messages.return_value = [
+            self.message, dict(self.message, chat_id=7, user_id=7, username="other")]
+        command = SimpleNamespace(text="/post 1264", answer=AsyncMock(),
+                                  from_user=SimpleNamespace(id=1, username="chief"))
+        with patch.object(bot, "get_admin_ids", return_value=[1]):
+            await bot.post_message(command)
+        self.assertIn("@nikslivkus, @other", command.answer.call_args.args[0])
+        self.named.assert_not_awaited()
 
     async def test_named_recovers_after_network_errors_without_fallback(self):
         self.named.side_effect = [ConnectionResetError("Connection reset by peer"),
@@ -129,7 +148,7 @@ class PublicationRetryTests(unittest.IsolatedAsyncioTestCase):
         self.named.side_effect = posting._NamedBotAPIError("message to copy not found", 400)
         self.copy.side_effect = ValueError("message to copy not found")
         self.assertFalse((await self.publish())[0])
-        self.clear.assert_called_once_with(1264, 42)
+        self.clear.assert_called_once_with(1264, 42, 42)
         self.sleep.assert_not_awaited()
 
     async def test_aiogram_temporary_errors_are_retried(self):

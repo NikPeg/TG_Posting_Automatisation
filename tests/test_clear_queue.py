@@ -231,7 +231,7 @@ class ClearQueueTests(unittest.IsolatedAsyncioTestCase):
             return True, None
 
         with patch.object(posting, "_forward_saved_message", side_effect=publish):
-            publication = asyncio.create_task(posting.forward_saved_message(20, -100123))
+            publication = asyncio.create_task(posting.forward_saved_message(20, -100123, 2))
             await started.wait()
             confirmation = asyncio.create_task(self.send(bot.CLEAR_CONFIRMATION))
             await asyncio.sleep(0)

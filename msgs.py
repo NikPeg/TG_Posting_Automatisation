@@ -161,12 +161,12 @@ def clear_queued_messages(user_id, message_keys):
         return cursor.rowcount
 
 
-def clear_message(msg_id, adm_id):
+def clear_message(msg_id, adm_id, chat_id=None):
     init_messages_db()
     conn = sqlite3.connect(MESSAGES_DB)
     cursor = conn.cursor()
-    cursor.execute('DELETE FROM messages WHERE message_id = ? AND user_id = ?', 
-                   (msg_id, adm_id))
+    cursor.execute('DELETE FROM messages WHERE message_id = ? AND user_id = ? AND chat_id = COALESCE(?, chat_id)',
+                   (msg_id, adm_id, chat_id))
     num = cursor.rowcount
     conn.commit()
     conn.close()

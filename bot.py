@@ -548,10 +548,11 @@ async def post_message(message: types.Message):
             # /post @username <message_id> — конкретный пост этого админа (для проверки именного бота)
             if len(args) >= 3:
                 target_id = int(args[2])
-                if not any(m['message_id'] == target_id for m in user_msgs):
+                target = next((m for m in user_msgs if m['message_id'] == target_id), None)
+                if target is None:
                     await message.answer(f"У @{username} нет сообщения {target_id} в очереди")
                     return
-                success, reason = await forward_saved_message(target_id, CHANNEL_CHAT_ID)
+                success, reason = await forward_saved_message(target_id, CHANNEL_CHAT_ID, target['chat_id'])
                 if success:
                     await message.answer(f"Сообщение {target_id} от @{username} опубликовано")
                 else:
@@ -559,7 +560,7 @@ async def post_message(message: types.Message):
                 return
 
             chosen = random.choice(user_msgs)
-            success, reason = await forward_saved_message(chosen['message_id'], CHANNEL_CHAT_ID)
+            success, reason = await forward_saved_message(chosen['message_id'], CHANNEL_CHAT_ID, chosen['chat_id'])
             if success:
                 await message.answer(f"Пост от @{username} опубликован")
             else:
@@ -568,7 +569,16 @@ async def post_message(message: types.Message):
 
         # /post <message_id> — конкретный пост по ID
         message_id = int(args[1])
-        success, reason = await forward_saved_message(message_id, CHANNEL_CHAT_ID)
+        matches = [m for m in msgs.load_messages() if m['message_id'] == message_id]
+        if not matches:
+            await message.answer(f"Сообщения {message_id} нет в очереди")
+            return
+        if len(matches) > 1:
+            authors = ', '.join(f"@{m['username']}" for m in matches)
+            await message.answer(f"Сообщение {message_id} есть у нескольких админов: {authors}.\n"
+                                 f"Укажите автора: /post @username {message_id}")
+            return
+        success, reason = await forward_saved_message(message_id, CHANNEL_CHAT_ID, matches[0]['chat_id'])
         if success:
             await message.answer(f"Сообщение {message_id} переслано в канал")
         else:

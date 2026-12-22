@@ -151,12 +151,13 @@ async def _send_named_message(token, method, payload):
 publication_lock = asyncio.Lock()
 
 
-async def forward_saved_message(target_message_id: int, target_chat_id: int):
+async def forward_saved_message(target_message_id: int, target_chat_id: int, source_chat_id: int):
+    """Message IDs repeat across chats, so a post is identified by ID and source chat."""
     async with publication_lock:
-        return await _forward_saved_message(target_message_id, target_chat_id)
+        return await _forward_saved_message(target_message_id, target_chat_id, source_chat_id)
 
 
-async def _forward_saved_message(target_message_id: int, target_chat_id: int):
+async def _forward_saved_message(target_message_id: int, target_chat_id: int, source_chat_id: int):
 
     messages = msgs.load_messages()
     BOT_MAPPINGS = os.getenv('BOT_MAPPINGS', '')
@@ -175,7 +176,7 @@ async def _forward_saved_message(target_message_id: int, target_chat_id: int):
                     bots[user_id] = token
 
     for msg in messages:
-        if msg['message_id'] == target_message_id:
+        if msg['message_id'] == target_message_id and msg['chat_id'] == source_chat_id:
             if msg['media_group']:
                 msg_to_send = msgs.get_media_group_ids(msg['media_group'])
                 mgid = f' - медиа группа {msg["media_group"]}'
@@ -222,7 +223,7 @@ async def _forward_saved_message(target_message_id: int, target_chat_id: int):
                 except Exception as error:
                     reason = _classify_error_str(_safe_error(error))
                     if _is_unrecoverable(reason):
-                        msgs.clear_message(target_message_id, user_id)
+                        msgs.clear_message(target_message_id, user_id, msg['chat_id'])
                         logger.warning("Сообщение %s удалено из БД: %s", target_message_id, reason)
                     else:
                         logger.error("Сообщение %s не опубликовано и оставлено в очереди: %s",
@@ -250,8 +251,8 @@ async def _forward_saved_message(target_message_id: int, target_chat_id: int):
     return False, "Сообщение не найдено в базе данных"
 
 
-async def post(message_id: int):
-    result = await forward_saved_message(message_id, CHANNEL_CHAT_ID)
+async def post(message_id: int, chat_id: int):
+    result = await forward_saved_message(message_id, CHANNEL_CHAT_ID, chat_id)
     if result[0]:
         from datetime import timezone as dt_timezone
         runtime.set_last_post_time(datetime.now(dt_timezone.utc))
@@ -313,7 +314,7 @@ async def post_random():
             logger.info(f"Выбран админ для постинга: {rand_adm}. Используем основного бота")
 
         msg = random.choice(msg_from_adm)
-        success, reason = await post(msg['message_id'])
+        success, reason = await post(msg['message_id'], msg['chat_id'])
         if success:
             return True
         else:
